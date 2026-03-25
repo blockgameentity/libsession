@@ -15,6 +15,9 @@ const SEED_NODES: &[&str] = &[
 /// Namespace ID for the user_groups config on the swarm.
 pub const NAMESPACE_USER_GROUPS: i32 = 5;
 
+/// Namespace ID for group keys on the swarm.
+pub const NAMESPACE_GROUP_KEYS: i32 = 12;
+
 #[derive(Debug)]
 pub(crate) struct ServiceNode {
     ip: String,
@@ -205,4 +208,85 @@ pub(crate) fn retrieve_messages(
     }
 
     Ok(result)
+}
+
+/// Store a message to a namespace on a swarm snode.
+///
+/// Signing input is `"store{namespace}{timestamp}"` with the provided ed25519
+/// keypair. The `data` bytes are base64-encoded before transmission.
+///
+/// Returns the `hash` string from the snode response, which can be used to
+/// reference or delete the stored message later.
+///
+/// # Arguments
+///
+/// * `agent` — HTTP agent (created with [`make_agent`]).
+/// * `snode` — Target service node in the swarm.
+/// * `pubkey` — Account/group session ID the message is stored under (e.g. `"05..."` or `"03..."`).
+/// * `namespace` — Swarm namespace to store into (e.g. [`NAMESPACE_GROUP_KEYS`]).
+/// * `ttl_ms` — Time-to-live in milliseconds.
+/// * `data` — Raw message bytes to store.
+/// * `ed25519_secret` — 64-byte ed25519 secret key used to sign the request.
+/// * `ed25519_pubkey` — 32-byte ed25519 public key included in the request.
+pub(crate) fn store_message(
+    agent: &ureq::Agent,
+    snode: &ServiceNode,
+    pubkey: &str,
+    namespace: i32,
+    ttl_ms: i64,
+    data: &[u8],
+    ed25519_secret: &[u8; 64],
+    ed25519_pubkey: &[u8; 32],
+) -> Result<String, Error> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock before UNIX epoch")
+        .as_millis() as i64;
+
+    // Sign: "store" + namespace + timestamp
+    let sig_message = format!("store{namespace}{timestamp}");
+    let mut signature = [0u8; 64];
+    if !unsafe {
+        ffi::session_ed25519_sign(
+            ed25519_secret.as_ptr(),
+            sig_message.as_ptr(),
+            sig_message.len(),
+            signature.as_mut_ptr(),
+        )
+    } {
+        return Err(Error::SigningFailed);
+    }
+
+    let b64_data = base64::engine::general_purpose::STANDARD.encode(data);
+    let b64_sig = base64::engine::general_purpose::STANDARD.encode(signature);
+
+    let body = serde_json::json!({
+        "method": "store",
+        "params": {
+            "pubkey": pubkey,
+            "namespace": namespace,
+            "timestamp": timestamp,
+            "ttl": ttl_ms,
+            "data": b64_data,
+            "pubkey_ed25519": hex_encode(ed25519_pubkey),
+            "signature": b64_sig
+        }
+    });
+
+    let mut resp = agent
+        .post(&snode.url("/storage_rpc/v1"))
+        .send_json(&body)
+        .map_err(|e| Error::NetworkError(format!("store request failed: {e}")))?;
+
+    let json: Value = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| Error::NetworkError(format!("store parse failed: {e}")))?;
+
+    let hash = json["hash"]
+        .as_str()
+        .ok_or_else(|| Error::NetworkError("no hash in store response".into()))?
+        .to_string();
+
+    Ok(hash)
 }

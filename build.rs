@@ -170,6 +170,8 @@ fn main() {
         .allowlist_function("session_ed25519_sign")
         .allowlist_function("session_to_curve25519_pubkey")
         .allowlist_function("session_to_curve25519_seckey")
+        .allowlist_function("session_encrypt_for_recipient_deterministic")
+        .allowlist_function("groups_info_get_name")
         .allowlist_function("user_groups_init")
         .allowlist_function("user_groups_size")
         .allowlist_function("user_groups_size_groups")

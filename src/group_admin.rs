@@ -1,9 +1,9 @@
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{error_buf_to_string, ffi, libc_free, ConfigObject, Error, GroupKeysHandle, RekeyMessage};
+use crate::{error_buf_to_string, ffi, hex_encode, libc_free, network, ConfigObject, Error, GroupKeysHandle, RekeyMessage};
 
 /// Admin handle for a Session v2 closed group.
 ///
@@ -26,6 +26,7 @@ pub struct GroupAdmin {
     members: ConfigObject,
     keys: GroupKeysHandle,
     admin_secret: [u8; 64],
+    user_ed25519_secret: [u8; 64],
 }
 
 impl fmt::Debug for GroupAdmin {
@@ -35,6 +36,7 @@ impl fmt::Debug for GroupAdmin {
             .field("members", &self.members)
             .field("keys", &self.keys)
             .field("admin_secret", &"[REDACTED]")
+            .field("user_ed25519_secret", &"[REDACTED]")
             .finish()
     }
 }
@@ -163,11 +165,15 @@ impl GroupAdmin {
         let mut admin_secret = [0u8; 64];
         admin_secret.copy_from_slice(group_ed25519_secret);
 
+        let mut user_secret = [0u8; 64];
+        user_secret.copy_from_slice(user_ed25519_secret);
+
         Ok(GroupAdmin {
             info,
             members,
             keys,
             admin_secret,
+            user_ed25519_secret: user_secret,
         })
     }
 
@@ -239,11 +245,15 @@ impl GroupAdmin {
         let mut admin_secret = [0u8; 64];
         admin_secret.copy_from_slice(group_ed25519_secret);
 
+        let mut user_secret = [0u8; 64];
+        user_secret.copy_from_slice(user_ed25519_secret);
+
         Ok(GroupAdmin {
             info,
             members,
             keys,
             admin_secret,
+            user_ed25519_secret: user_secret,
         })
     }
 
@@ -408,6 +418,174 @@ impl GroupAdmin {
         })
     }
 
+    /// Perform the full network invite flow for a Session account.
+    ///
+    /// This method combines [`invite`](Self::invite) with all required network
+    /// operations to deliver the invite:
+    ///
+    /// 1. Calls [`invite`](Self::invite) to generate cryptographic material.
+    /// 2. Pushes the rekey message (and optional key supplement) to the group
+    ///    swarm under namespace [`NAMESPACE_GROUP_KEYS`](network::NAMESPACE_GROUP_KEYS).
+    /// 3. Builds, encrypts, and pushes a `GroupUpdateInviteMessage` protobuf to
+    ///    the invitee's personal swarm (namespace 0).
+    /// 4. Calls [`mark_invite_sent`](Self::mark_invite_sent).
+    ///
+    /// # Arguments
+    ///
+    /// * `session_id` — The invitee's `"05..."` 66-hex-char Session ID.
+    /// * `share_history` — When `true`, include a key supplement so the
+    ///   invitee can decrypt messages that predate their membership.
+    pub fn push_invite(
+        &mut self,
+        session_id: &str,
+        share_history: bool,
+    ) -> Result<(), Error> {
+        // Step 1: Generate cryptographic invite material.
+        let invite = self.invite(session_id, share_history)?;
+
+        // Step 2: Derive group identity from admin_secret.
+        // libsodium ed25519 SK format: seed (32 bytes) || pubkey (32 bytes).
+        let mut group_ed25519_pubkey = [0u8; 32];
+        group_ed25519_pubkey.copy_from_slice(&self.admin_secret[32..64]);
+        let group_session_id = format!("03{}", hex_encode(&group_ed25519_pubkey));
+
+        // Step 3: Read the group name (may be null).
+        let group_name: String = {
+            let raw = unsafe { ffi::groups_info_get_name(self.info.ptr) };
+            if raw.is_null() {
+                String::new()
+            } else {
+                unsafe { CStr::from_ptr(raw) }
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+
+        // Step 4: Set up network agent and resolve the group swarm.
+        let agent = network::make_agent();
+        let pool = network::get_snode_pool()?;
+        let group_swarm = network::get_swarm(&agent, &pool[0], &group_session_id)?;
+        let group_snode = &group_swarm[0];
+
+        // Step 5a: Store the rekey message to the group swarm (namespace 12, TTL 30 days).
+        const TTL_30_DAYS_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+        network::store_message(
+            &agent,
+            group_snode,
+            &group_session_id,
+            network::NAMESPACE_GROUP_KEYS,
+            TTL_30_DAYS_MS,
+            invite.rekey_message.as_bytes(),
+            &self.admin_secret,
+            &group_ed25519_pubkey,
+        )?;
+
+        // Step 5b: Optionally store the key supplement to the same snode.
+        if let Some(ref supplement) = invite.key_supplement {
+            network::store_message(
+                &agent,
+                group_snode,
+                &group_session_id,
+                network::NAMESPACE_GROUP_KEYS,
+                TTL_30_DAYS_MS,
+                supplement,
+                &self.admin_secret,
+                &group_ed25519_pubkey,
+            )?;
+        }
+
+        // Step 6: Parse the invitee's x25519 pubkey from session_id[2..] (64 hex chars → 32 bytes).
+        let hex_part = session_id.get(2..).ok_or_else(|| {
+            Error::InvalidSessionId(session_id.into())
+        })?;
+        if hex_part.len() != 64 {
+            return Err(Error::InvalidSessionId(session_id.into()));
+        }
+        let mut recipient_x25519 = [0u8; 32];
+        for (i, chunk) in hex_part.as_bytes().chunks(2).enumerate() {
+            let hi = hex_nibble(chunk[0])
+                .ok_or_else(|| Error::InvalidSessionId(session_id.into()))?;
+            let lo = hex_nibble(chunk[1])
+                .ok_or_else(|| Error::InvalidSessionId(session_id.into()))?;
+            recipient_x25519[i] = (hi << 4) | lo;
+        }
+
+        // Step 7: Hand-encode the GroupUpdateMessage protobuf.
+        //
+        // message GroupUpdateInviteMessage {
+        //   required string groupSessionId = 1;  // wire type 2
+        //   required string name           = 2;  // wire type 2
+        //   required bytes  memberAuthData = 3;  // wire type 2
+        //   required bytes  adminSignature = 4;  // wire type 2
+        // }
+        // message GroupUpdateMessage {
+        //   optional GroupUpdateInviteMessage inviteMessage = 1;  // wire type 2
+        // }
+        let invite_msg_bytes = {
+            let mut buf = Vec::new();
+            // field 1: groupSessionId
+            encode_proto_string(&mut buf, 1, group_session_id.as_bytes());
+            // field 2: name
+            encode_proto_string(&mut buf, 2, group_name.as_bytes());
+            // field 3: memberAuthData
+            encode_proto_string(&mut buf, 3, &invite.member_auth_data);
+            // field 4: adminSignature
+            encode_proto_string(&mut buf, 4, &invite.admin_signature);
+            buf
+        };
+
+        let group_update_bytes = {
+            let mut buf = Vec::new();
+            // field 1: inviteMessage (embedded message, wire type 2)
+            encode_proto_string(&mut buf, 1, &invite_msg_bytes);
+            buf
+        };
+
+        // Step 8: Encrypt the serialized GroupUpdateMessage for the invitee.
+        let mut ciphertext_ptr: *mut u8 = ptr::null_mut();
+        let mut ciphertext_len: usize = 0;
+        let ok = unsafe {
+            ffi::session_encrypt_for_recipient_deterministic(
+                group_update_bytes.as_ptr(),
+                group_update_bytes.len(),
+                self.user_ed25519_secret.as_ptr(),
+                recipient_x25519.as_ptr(),
+                &mut ciphertext_ptr,
+                &mut ciphertext_len,
+            )
+        };
+        if !ok || ciphertext_ptr.is_null() {
+            return Err(Error::SigningFailed);
+        }
+        let ciphertext =
+            unsafe { std::slice::from_raw_parts(ciphertext_ptr, ciphertext_len) }.to_vec();
+        unsafe { libc_free(ciphertext_ptr as *mut std::ffi::c_void) };
+
+        // Step 9: Resolve the invitee's personal swarm and store the encrypted invite.
+        let invitee_swarm = network::get_swarm(&agent, &pool[0], session_id)?;
+        let invitee_snode = &invitee_swarm[0];
+
+        let mut user_ed25519_pubkey = [0u8; 32];
+        user_ed25519_pubkey.copy_from_slice(&self.user_ed25519_secret[32..64]);
+
+        const TTL_14_DAYS_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+        network::store_message(
+            &agent,
+            invitee_snode,
+            session_id,
+            0, // DEFAULT namespace
+            TTL_14_DAYS_MS,
+            &ciphertext,
+            &self.user_ed25519_secret,
+            &user_ed25519_pubkey,
+        )?;
+
+        // Step 10: Mark the invite as sent in the members config.
+        self.mark_invite_sent(session_id)?;
+
+        Ok(())
+    }
+
     /// Update the member's invite status to "sent".
     ///
     /// Call this after the `GroupUpdateInviteMessage` has been successfully
@@ -419,5 +597,50 @@ impl GroupAdmin {
             return Err(Error::InviteFailed);
         }
         Ok(())
+    }
+}
+
+// ── Private helpers ──────────────────────────────────────────────────────────
+
+/// Decode a single ASCII hex nibble (`'0'`–`'9'`, `'a'`–`'f'`, `'A'`–`'F'`)
+/// into its numeric value, returning `None` for invalid characters.
+#[inline]
+fn hex_nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Append a protobuf field with wire type 2 (length-delimited) to `buf`.
+///
+/// Encodes the field tag as a varint (`field_number << 3 | 2`), then encodes
+/// the payload length as a varint, then appends the payload bytes.
+///
+/// The varint encoder is correct for lengths >= 128.
+fn encode_proto_string(buf: &mut Vec<u8>, field_number: u32, value: &[u8]) {
+    // wire type 2 = length-delimited
+    let tag = (field_number << 3) | 2;
+    encode_varint(buf, tag as u64);
+    encode_varint(buf, value.len() as u64);
+    buf.extend_from_slice(value);
+}
+
+/// Encode an unsigned 64-bit integer as a protobuf base-128 varint.
+fn encode_varint(buf: &mut Vec<u8>, mut value: u64) {
+    loop {
+        // Take the low 7 bits.
+        let mut byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value != 0 {
+            // More bytes follow: set the MSB continuation bit.
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if value == 0 {
+            break;
+        }
     }
 }
