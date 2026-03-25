@@ -53,6 +53,7 @@
 //! // result.admin_signature       — send to the invitee in the invite message
 //! ```
 
+pub mod events;
 mod group_admin;
 mod identity;
 mod network;
@@ -63,6 +64,7 @@ pub(crate) mod ffi {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+pub use events::{MessageEvent, Poller};
 pub use group_admin::{GroupAdmin, InviteResult};
 pub use identity::Identity;
 pub use user_groups::{ClosedGroupInfo, CommunityInfo, LegacyGroupInfo, UserGroups};

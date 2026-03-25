@@ -1,4 +1,7 @@
-use libsession::{hex_encode, Identity, UserGroups};
+use std::time::Duration;
+
+use libsession::events::namespace;
+use libsession::{hex_encode, Identity, Poller, UserGroups};
 
 fn main() {
     println!("libsession-rs example\n");
@@ -21,6 +24,39 @@ fn main() {
 
     println!();
     print_groups(&identity);
+    println!();
+    poll_messages(&identity);
+}
+
+fn poll_messages(identity: &Identity) {
+    println!("Starting message poller (polling every 5s, will run for 30s)...\n");
+
+    let mut poller = Poller::new(identity);
+    poller.set_interval(Duration::from_secs(5));
+    poller.set_namespaces(vec![namespace::DEFAULT]);
+
+    poller.on_message(|msg| {
+        println!(
+            "  [message] hash={} ns={} ({} bytes)",
+            &msg.hash[..16.min(msg.hash.len())],
+            msg.namespace,
+            msg.data.len(),
+        );
+    });
+
+    poller.on_error(|err| {
+        eprintln!("  [error] {err}");
+    });
+
+    if let Err(e) = poller.start() {
+        eprintln!("Failed to start poller: {e}");
+        return;
+    }
+
+    // Let it run for 30 seconds then stop
+    std::thread::sleep(Duration::from_secs(30));
+    poller.stop();
+    println!("\nPoller stopped.");
 }
 
 fn print_groups(identity: &Identity) {
