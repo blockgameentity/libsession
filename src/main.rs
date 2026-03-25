@@ -3,8 +3,8 @@ use libsession::{hex_encode, Identity, UserGroups};
 fn main() {
     println!("libsession-rs example\n");
 
-    // Recover an identity from a mnemonic (this is a test mnemonic — all zeros seed)
-    let mnemonic = "gusts federal cavernous ailments push empty berries jaded seventh sifting gags ambush berries";
+    // Recover an identity from a mnemonic
+    let mnemonic = "asdfasdf";
     let identity = match Identity::from_mnemonic(mnemonic) {
         Ok(id) => {
             println!("Recovered identity:");

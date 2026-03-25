@@ -104,16 +104,30 @@ fn main() {
     println!("cargo:rustc-link-lib=static=session-protos");
     println!("cargo:rustc-link-lib=static=sodium-internal");
     println!("cargo:rustc-link-lib=static=protobuf-lite");
-    println!("cargo:rustc-link-lib=static=zstd_static");
+    println!("cargo:rustc-link-lib=static=zstd");
     println!("cargo:rustc-link-lib=static=simdutf");
     println!("cargo:rustc-link-lib=static=version");
     println!("cargo:rustc-link-lib=static=oxen-logging");
     println!("cargo:rustc-link-lib=static=fmt");
     println!("cargo:rustc-link-lib=static=spdlog");
 
+    // On macOS, fmt is typically installed via Homebrew; add its lib path
+    if cfg!(target_os = "macos") {
+        let homebrew_prefix = Command::new("brew")
+            .args(["--prefix", "fmt"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| "/opt/homebrew/opt/fmt".to_string());
+        println!("cargo:rustc-link-search=native={}/lib", homebrew_prefix);
+    }
+
     // System libraries
     if cfg!(target_env = "msvc") {
         // Clang on MSVC uses the MSVC C++ runtime (linked automatically)
+    } else if cfg!(target_os = "macos") {
+        println!("cargo:rustc-link-lib=c++");
     } else {
         println!("cargo:rustc-link-lib=stdc++");
     }
