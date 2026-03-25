@@ -1,0 +1,4 @@
+/target
+/libsession-util/build-rs/
+/libsession-util/build*/
+/build
