@@ -6,3 +6,4 @@
 #include <session/config/util.h>
 #include <session/ed25519.h>
 #include <session/curve25519.h>
+#include <session/session_encrypt.h>
