@@ -183,10 +183,16 @@ pub(crate) fn retrieve_messages(
         }
     });
 
-    let mut resp = agent
-        .post(&snode.url("/storage_rpc/v1"))
-        .send_json(&body)
-        .map_err(|e| Error::NetworkError(format!("retrieve request failed: {e}")))?;
+    let mut resp = match agent.post(&snode.url("/storage_rpc/v1")).send_json(&body) {
+        Ok(r) => r,
+        Err(ureq::Error::StatusCode(status, mut r)) => {
+            let body = r.body_mut().read_to_string().unwrap_or_default();
+            return Err(Error::NetworkError(format!(
+                "retrieve request failed: http status: {status}, body: {body}"
+            )));
+        }
+        Err(e) => return Err(Error::NetworkError(format!("retrieve request failed: {e}"))),
+    };
 
     let json: Value = resp
         .body_mut()
