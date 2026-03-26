@@ -53,10 +53,12 @@
 //! // result.admin_signature       — send to the invitee in the invite message
 //! ```
 
+pub mod crypto;
 pub mod events;
 mod group_admin;
 mod identity;
 mod network;
+pub mod proto;
 mod user_groups;
 
 #[allow(non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code)]
@@ -64,9 +66,11 @@ pub(crate) mod ffi {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+pub use crypto::decrypt_incoming;
 pub use events::{MessageEvent, Poller};
 pub use group_admin::{GroupAdmin, InviteResult};
 pub use identity::Identity;
+pub use proto::extract_body;
 pub use user_groups::{ClosedGroupInfo, CommunityInfo, LegacyGroupInfo, UserGroups};
 
 use std::ffi::c_char;
@@ -208,6 +212,18 @@ impl Drop for GroupKeysHandle {
 /// Encode a byte slice as a lowercase hex string.
 pub fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Decode a lowercase or uppercase hex string into bytes.
+/// Returns `None` if the string has odd length or contains non-hex characters.
+pub fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
 }
 
 pub(crate) fn error_buf_to_string(buf: &[u8; 256]) -> String {
