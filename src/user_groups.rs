@@ -14,6 +14,8 @@ pub struct ClosedGroupInfo {
     pub name: String,
     /// Whether the user has admin (secret key) access.
     pub have_secretkey: bool,
+    /// The 64-byte admin secret key, if `have_secretkey` is true.
+    pub secretkey: Option<[u8; 64]>,
     /// Pinned priority (0 = unpinned, negative = hidden, positive = pinned).
     pub priority: i32,
     /// Unix timestamp (seconds) when the user joined.
@@ -164,6 +166,7 @@ impl UserGroups {
                         id: c_char_array_to_string(&info.id),
                         name: c_char_array_to_string(&info.name),
                         have_secretkey: info.have_secretkey,
+                        secretkey: if info.have_secretkey { Some(info.secretkey) } else { None },
                         priority: info.priority,
                         joined_at: info.joined_at,
                         removed_status: info.removed_status,
