@@ -185,10 +185,9 @@ pub(crate) fn retrieve_messages(
 
     let mut resp = match agent.post(&snode.url("/storage_rpc/v1")).send_json(&body) {
         Ok(r) => r,
-        Err(ureq::Error::StatusCode(status, mut r)) => {
-            let body = r.body_mut().read_to_string().unwrap_or_default();
+        Err(ureq::Error::StatusCode(status)) => {
             return Err(Error::NetworkError(format!(
-                "retrieve request failed: http status: {status}, body: {body}"
+                "retrieve request failed: http status: {status}"
             )));
         }
         Err(e) => return Err(Error::NetworkError(format!("retrieve request failed: {e}"))),
