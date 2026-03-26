@@ -104,7 +104,11 @@ fn main() {
     println!("cargo:rustc-link-lib=static=session-protos");
     println!("cargo:rustc-link-lib=static=sodium-internal");
     println!("cargo:rustc-link-lib=static=protobuf-lite");
-    println!("cargo:rustc-link-lib=static=zstd");
+    if is_windows {
+        println!("cargo:rustc-link-lib=static=zstd_static");
+    } else {
+        println!("cargo:rustc-link-lib=static=zstd");
+    }
     println!("cargo:rustc-link-lib=static=simdutf");
     println!("cargo:rustc-link-lib=static=version");
     println!("cargo:rustc-link-lib=static=oxen-logging");
