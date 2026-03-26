@@ -42,8 +42,25 @@ pub(crate) fn make_agent() -> ureq::Agent {
         )
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_body(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
         .build()
         .new_agent()
+}
+
+/// Return `Ok(resp)` for 2xx, or an `Err` that includes the response body for
+/// any other status code.
+fn check_response(
+    context: &str,
+    mut resp: ureq::Response<ureq::Body>,
+) -> Result<ureq::Response<ureq::Body>, Error> {
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(Error::NetworkError(format!(
+            "{context} failed: http {status}, body: {body}"
+        )));
+    }
+    Ok(resp)
 }
 
 /// Fetch a list of service nodes from a seed node.
@@ -70,7 +87,11 @@ pub(crate) fn get_snode_pool() -> Result<Vec<ServiceNode>, Error> {
         let url = format!("{seed}/json_rpc");
         let resp = agent.post(&url).send_json(&body);
         match resp {
-            Ok(mut r) => {
+            Ok(r) => {
+                let mut r = match check_response("seed node", r) {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
                 let json: Value = r.body_mut().read_json().map_err(|e| {
                     Error::NetworkError(format!("failed to parse seed response: {e}"))
                 })?;
@@ -113,10 +134,11 @@ pub(crate) fn get_swarm(
         }
     });
 
-    let mut resp = agent
+    let resp = agent
         .post(&snode.url("/storage_rpc/v1"))
         .send_json(&body)
         .map_err(|e| Error::NetworkError(format!("get_swarm request failed: {e}")))?;
+    let mut resp = check_response("get_swarm", resp)?;
 
     let json: Value = resp
         .body_mut()
@@ -183,15 +205,11 @@ pub(crate) fn retrieve_messages(
         }
     });
 
-    let mut resp = match agent.post(&snode.url("/storage_rpc/v1")).send_json(&body) {
-        Ok(r) => r,
-        Err(ureq::Error::StatusCode(status)) => {
-            return Err(Error::NetworkError(format!(
-                "retrieve request failed: http status: {status}"
-            )));
-        }
-        Err(e) => return Err(Error::NetworkError(format!("retrieve request failed: {e}"))),
-    };
+    let resp = agent
+        .post(&snode.url("/storage_rpc/v1"))
+        .send_json(&body)
+        .map_err(|e| Error::NetworkError(format!("retrieve request failed: {e}")))?;
+    let mut resp = check_response("retrieve", resp)?;
 
     let json: Value = resp
         .body_mut()
@@ -278,10 +296,11 @@ pub(crate) fn store_message(
         }
     });
 
-    let mut resp = agent
+    let resp = agent
         .post(&snode.url("/storage_rpc/v1"))
         .send_json(&body)
         .map_err(|e| Error::NetworkError(format!("store request failed: {e}")))?;
+    let mut resp = check_response("store", resp)?;
 
     let json: Value = resp
         .body_mut()
