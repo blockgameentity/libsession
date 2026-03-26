@@ -51,8 +51,8 @@ pub(crate) fn make_agent() -> ureq::Agent {
 /// any other status code.
 fn check_response(
     context: &str,
-    mut resp: ureq::Response<ureq::Body>,
-) -> Result<ureq::Response<ureq::Body>, Error> {
+    mut resp: http::Response<ureq::Body>,
+) -> Result<http::Response<ureq::Body>, Error> {
     let status = resp.status();
     if !status.is_success() {
         let body = resp.body_mut().read_to_string().unwrap_or_default();
