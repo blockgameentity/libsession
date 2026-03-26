@@ -178,8 +178,12 @@ pub(crate) fn retrieve_messages(
         .expect("system clock before UNIX epoch")
         .as_millis() as i64;
 
-    // Sign: "retrieve" + namespace + timestamp
-    let sig_message = format!("retrieve{namespace}{timestamp}");
+    // Namespace 0 (Default) is excluded from the signing string per the storage server protocol.
+    let sig_message = if namespace == 0 {
+        format!("retrieve{timestamp}")
+    } else {
+        format!("retrieve{namespace}{timestamp}")
+    };
     let mut signature = [0u8; 64];
     if !unsafe {
         ffi::session_ed25519_sign(
@@ -266,8 +270,12 @@ pub(crate) fn store_message(
         .expect("system clock before UNIX epoch")
         .as_millis() as i64;
 
-    // Sign: "store" + namespace + timestamp
-    let sig_message = format!("store{namespace}{timestamp}");
+    // Namespace 0 (Default) is excluded from the signing string per the storage server protocol.
+    let sig_message = if namespace == 0 {
+        format!("store{timestamp}")
+    } else {
+        format!("store{namespace}{timestamp}")
+    };
     let mut signature = [0u8; 64];
     if !unsafe {
         ffi::session_ed25519_sign(
